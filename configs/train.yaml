@@ -22,6 +22,10 @@ defaults:
   # e.g. best hyperparameters for given model and datamodule
   - experiment: null
 
+# Optional: list of GPU indices to use, e.g. [0,1,2,3]. Override with gpu_ids=[0,1,2,3].
+# Leave null to use all GPUs (trainer.devices=-1). Can also set to an int, e.g. 4, to use 4 devices.
+gpu_ids: null
+
 # task name, determines output directory path
 task_name: "train"
 

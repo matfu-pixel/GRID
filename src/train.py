@@ -50,10 +50,14 @@ def train(cfg: DictConfig) -> Tuple[Dict[str, Any], Dict[str, Any]]:
 
         if cfg.get("train"):
             command_line_logger.info("Starting training!")
+            # weights_only=False: Lightning checkpoints pickle custom objects (evaluators,
+            # metrics, schedulers, etc.) that are not in PyTorch's safe-globals allowlist.
+            # Since these are our own trusted checkpoints, disable weights_only restriction.
             pipeline_modules.trainer.fit(
                 model=pipeline_modules.model,
                 datamodule=pipeline_modules.datamodule,
                 ckpt_path=cfg.get("ckpt_path"),
+                weights_only=False,
             )
         train_metrics = pipeline_modules.trainer.callback_metrics
 
@@ -74,10 +78,14 @@ def train(cfg: DictConfig) -> Tuple[Dict[str, Any], Dict[str, Any]]:
                 command_line_logger.warning(
                     "Best checkpoint not found! Using current weights for testing..."
                 )
+            # weights_only=False: Lightning checkpoints pickle custom objects (evaluators,
+            # metrics, schedulers, etc.) that are not in PyTorch's safe-globals allowlist.
+            # Since these are our own trusted checkpoints, disable weights_only restriction.
             pipeline_modules.trainer.test(
                 model=pipeline_modules.model,
                 datamodule=pipeline_modules.datamodule,
                 ckpt_path=ckpt_path,
+                weights_only=False,
             )
             command_line_logger.info(f"Best ckpt path: {ckpt_path}")
 

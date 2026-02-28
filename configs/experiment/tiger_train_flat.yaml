@@ -239,6 +239,8 @@ model:
   num_user_bins: null
   codebooks: ${data_loading.train_dataloader_config.dataloader.dataset_config.semantic_id_map.sequence_data}
   mlp_layers: 2
+  linear_attention_encoder_layers: null
+  linear_attention_kwargs: null
 callbacks:
   model_checkpoint:
     _target_: lightning.pytorch.callbacks.ModelCheckpoint
@@ -286,7 +288,7 @@ trainer:
   max_steps: 320000
   max_epochs: 10
   accelerator: gpu
-  devices: -1
+  devices: ${oc.select:gpu_ids,-1}
   num_nodes: 1
   precision: 32-true
   log_every_n_steps: 100

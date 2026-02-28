@@ -87,13 +87,40 @@ python -m src.inference experiment=rkmeans_inference_flat \
 Train the recommendation model using the learned semantic IDs:
 
 ```bash
-python -m src.train experiment=tiger_train_flat \
-    data_dir=data/amazon_data/beauty \ 
+python src/train.py experiment=tiger_train_flat \
+    data_dir=data/amazon_data/beauty \
     semantic_id_path=<output_path_from_step_3>/pickle/merged_predictions_tensor.pt \
-    num_hierarchies=4 # Please note that we add 1 for num_hierarchies because in the previous step we appended one additional digit to de-duplicate the semantic IDs we generate.
+    num_hierarchies=4  # Add 1 for num_hierarchies if you appended an extra digit in step 3 to de-duplicate SIDs
 ```
 
-### 4. Generate Recommendations
+#### Linear Attention vs Self-Attention (encoder mixer)
+
+You can optionally replace the **middle two** encoder self-attention layers with **linear attention** (SA + LA + LA + SA) to compare efficiency or quality. Both configs use 4 encoder layers; only the mixer in layers 1–2 changes.
+
+| Config | Encoder layers 0–3 | Use case |
+|--------|--------------------|----------|
+| `tiger_train_flat` | SA, SA, SA, SA | Default baseline (all self-attention) |
+| `tiger_train_flat_linear_attn` | SA, **LA**, **LA**, SA | Linear attention in the middle |
+
+**Run baseline (all self-attention):**
+```bash
+python src/train.py experiment=tiger_train_flat \
+    data_dir=data/amazon_data/beauty \
+    semantic_id_path=<output_path_from_step_3>/pickle/merged_predictions_tensor.pt \
+    num_hierarchies=4
+```
+
+**Run linear-attention experiment:**
+```bash
+python src/train.py experiment=tiger_train_flat_linear_attn \
+    data_dir=data/amazon_data/beauty \
+    semantic_id_path=<output_path_from_step_3>/pickle/merged_predictions_tensor.pt \
+    num_hierarchies=4
+```
+
+Linear attention requires extra dependencies: `causal-conv1d` and `flashbla-attention` (see `requirements.txt`). Use the same number of GPUs and other settings for both runs so the comparison is fair.
+
+### 5. Generate Recommendations
 
 Run inference to generate recommendations:
 

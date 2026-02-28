@@ -477,6 +477,8 @@ class SemanticIDEncoderDecoder(SemanticIDGenerativeRecommender):
         should_add_sep_token: bool = True,
         prediction_key_name: str = "user_id",
         prediction_value_name: str = "semantic_ids",
+        linear_attention_encoder_layers: Optional[list] = None,
+        linear_attention_kwargs: Optional[dict] = None,
         **kwargs,
     ) -> None:
         """
@@ -491,6 +493,11 @@ class SemanticIDEncoderDecoder(SemanticIDGenerativeRecommender):
         mlp_layers (Optional[int]): the number of mlp layers in the encoder and decoder.
         embedding_dim (Optional[int]): the dimension of the embeddings.
         should_check_prefix (bool): whether to check if the prefix is valid.
+        linear_attention_encoder_layers (Optional[list]): list of encoder layer indices (0-based)
+            whose self-attention should be replaced with LinearAttention.
+            For example, [1, 2] replaces layers 1 and 2 while keeping layer 0 as standard SA.
+        linear_attention_kwargs (Optional[dict]): keyword arguments passed to
+            the LinearAttention constructor (e.g. num_heads, conv_kernel_size, use_gate, etc.).
         """
 
         if num_hierarchies is None or num_embeddings_per_hierarchy is None:
@@ -553,6 +560,16 @@ class SemanticIDEncoderDecoder(SemanticIDGenerativeRecommender):
                             config=self.encoder.encoder.config, num_layers=mlp_layers
                         ),
                     )
+
+        # Replace specified encoder self-attention layers with LinearAttention
+        if linear_attention_encoder_layers is not None:
+            encoder_config = self.encoder.encoder.config
+            for layer_idx in linear_attention_encoder_layers:
+                block = self.encoder.encoder.encoder.block[layer_idx]
+                block.layer[0] = T5LinearAttentionLayer(
+                    config=encoder_config,
+                    linear_attention_kwargs=linear_attention_kwargs,
+                )
 
         # generate embedding tables for each hierarchy
         # here we assume each hierarchy has the same amount of embeddings
@@ -1072,6 +1089,63 @@ class SemanticIDEncoderModule(torch.nn.Module):
         )
         embeddings = encoder_output.last_hidden_state
         return embeddings
+
+
+class T5LinearAttentionLayer(nn.Module):
+    """
+    Drop-in replacement for T5LayerSelfAttention that uses LinearAttention
+    instead of standard multi-head self-attention.
+
+    Maintains the same interface (forward signature and return format) as
+    T5LayerSelfAttention so that it can be swapped into a T5Block seamlessly.
+    """
+
+    def __init__(
+        self,
+        config: T5Config,
+        linear_attention_kwargs: Optional[dict] = None,
+    ):
+        super().__init__()
+        # Lazy import so baseline (SA-only) runs without causal_conv1d / flashbla_attention
+        from src.models.components.network_blocks.linear_attention import LinearAttention
+
+        la_kwargs = linear_attention_kwargs or {}
+        self.linear_attention = LinearAttention(
+            embedding_dim=config.d_model,
+            **la_kwargs,
+        )
+        self.layer_norm = T5LayerNorm(config.d_model, eps=config.layer_norm_epsilon)
+        self.dropout = nn.Dropout(config.dropout_rate)
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        attention_mask: Optional[torch.Tensor] = None,
+        position_bias: Optional[torch.Tensor] = None,
+        layer_head_mask: Optional[torch.Tensor] = None,
+        past_key_value: Optional[torch.Tensor] = None,
+        use_cache: bool = False,
+        output_attentions: bool = False,
+        cache_position: Optional[torch.Tensor] = None,
+    ):
+        # Pre-norm (same pattern as T5LayerSelfAttention)
+        normed_hidden_states = self.layer_norm(hidden_states)
+
+        # Linear attention (replaces the T5Attention call)
+        attention_output = self.linear_attention(normed_hidden_states)
+
+        # Residual connection + dropout
+        hidden_states = hidden_states + self.dropout(attention_output)
+
+        # Return in the same format as T5LayerSelfAttention:
+        #   (hidden_states, present_key_value_state, position_bias, [attn_weights])
+        # LinearAttention has no KV cache, so present_key_value_state is None.
+        # We pass through the position_bias unchanged so downstream SA layers
+        # (if any) can still use the relative position encoding from earlier layers.
+        outputs = (hidden_states, None, position_bias)
+        if output_attentions:
+            outputs = outputs + (None,)  # placeholder for attention weights
+        return outputs
 
 
 # TODO (clark): this is a T5 specific implementation
