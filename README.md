@@ -1,181 +1,178 @@
-# Generative Recommendation with Semantic IDs (GRID)
-[![PyTorch](https://img.shields.io/badge/pytorch-2.0%2B-red)](https://pytorch.org/)
-[![Hydra](https://img.shields.io/badge/config-hydra-89b8cd)](https://hydra.cc/)
-[![Lightning](https://img.shields.io/badge/pytorch-lightning-792ee5)](https://lightning.ai/)
-[![arXiv](https://img.shields.io/badge/arXiv-2507.22224-b31b1b.svg)](https://arxiv.org/abs/2507.22224)
+# Gated Bidirectional Linear Attention for Generative Retrieval
 
+Research fork of the official GRID codebase from `snap-research/GRID`, used for the TIGER encoder comparison in the SIGIR 2026 GBLA paper.
 
-**GRID** (Generative Recommendation with Semantic IDs) is a state-of-the-art framework for generative recommendation systems using semantic IDs, developed by a group of scientists and engineers from [Snap Research](https://research.snap.com/team/user-modeling-and-personalization.html). This project implements novel approaches for learning semantic IDs from text embedding and generating recommendations through transformer-based generative models.
+- Original repository: <https://github.com/snap-research/GRID>
 
-## 🚀 Overview
+## Scope of This Fork
 
-GRID facilitates generative recommendation three overarching steps:
+This fork does not try to document the full GRID project. It documents the part added for the GBLA paper: replacing selected TIGER encoder self-attention layers with GBLA while keeping the rest of the training pipeline unchanged.
 
-- **Embedding Generation with LLMs**: Converting item text into embeddings using any LLMs available on Huggingface. 
-- **Semantic ID Learning**: Converting item embedding into hierarchical semantic IDs using Residual Quantization techniques such as RQ-KMeans, RQ-VAE, RVQ. 
-- **Generative Recommendations**: Using transformer architectures to generate recommendation sequences as semantic ID tokens. 
+The comparison is implemented with two experiment configs:
 
+- `tiger_train_flat`: baseline TIGER encoder
+- `tiger_train_flat_linear_attn`: TIGER encoder with GBLA
 
-## 📦 Installation
+At config level, the difference is explicit:
 
-### Prerequisites
-- Python 3.10+
-- CUDA-compatible GPU (recommended)
+- baseline: `linear_attention_encoder_layers: null`
+- GBLA: `linear_attention_encoder_layers: [1, 2]`
 
-### Setup Environment
+Layer indices are `0`-based, so only the middle two encoder layers are changed. The resulting encoder layouts are:
+
+- baseline encoder: `SA, SA, SA, SA`
+- GBLA encoder: `SA, GBLA, GBLA, SA`
+
+The GBLA config uses:
+
+- `use_gate: true`
+- `use_conv1d: true`
+- `normalization: rmsnorm_gated`
+- `conv_kernel_size: 4`
+
+So, relative to the baseline, the GBLA variant adds:
+
+- key gating
+- Conv1D mixing
+- gated RMSNorm
+
+## Installation
 
 ```bash
-# Clone the repository
-git clone https://github.com/snap-research/GRID.git
+git clone https://github.com/matfu-pixel/GRID.git
 cd GRID
-
-# Install dependencies
 pip install -r requirements.txt
 ```
 
-## 🎯 Quick Start
+## Reproducing the Amazon Comparison
 
-### 1. Data Preparation
+Use one shared data pipeline, one shared semantic-ID pipeline, then train the two model variants.
 
-Prepare your dataset in the expected format:
-```
+### 1. Prepare data
+
+The training configs expect:
+
+```text
 data/
-├── train/       # training sequence of user history 
-├── validation/  # validation sequence of user history 
-├── test/        # testing sequence of user history 
-└── items/       # text of all items in the dataset
+├── training/
+├── evaluation/
+├── testing/
+└── items/
 ```
 
-We provide pre-processed Amazon data explored in the [P5 paper](https://arxiv.org/abs/2203.13366) [4]. The data can be downloaded from this [google drive link](https://drive.google.com/file/d/1B5_q_MT3GYxmHLrMK0-lAqgpbAuikKEz/view?usp=sharing).
-
-### 2. Embedding Generation with LLMs
-
-Generate embeddings from LLMs, which later will be transformed into semantic IDs. 
+### 2. Generate semantic embeddings
 
 ```bash
-python -m src.inference experiment=sem_embeds_inference_flat data_dir=data/amazon_data/beauty # avaiable data includes 'beauty', 'sports', and 'toys'
+python -m src.inference experiment=sem_embeds_inference_flat \
+    data_dir=data/amazon_data/beauty
 ```
 
-### 3. Train and Generate Semantic IDs
-
-Learn semantic ID centroids for embeddings generated in step 2:
+### 3. Train semantic IDs
 
 ```bash
 python -m src.train experiment=rkmeans_train_flat \
     data_dir=data/amazon_data/beauty \
-    embedding_path=<output_path_from_step_2>/merged_predictions_tensor.pt \ # this can be found in the log dirs in step2
-    embedding_dim=2048 \ # the model dimension of the LLMs you use in step 2. 2048 for flan-t5-xl as used in this example.
-    num_hierarchies=3 \  # we train 3 codebooks
-    codebook_width=256 \ # each codebook has 256 rows of centroids  
+    embedding_path=<embedding_tensor.pt> \
+    embedding_dim=2048 \
+    num_hierarchies=3 \
+    codebook_width=256
 ```
 
-Generate SIDs:
+### 4. Generate semantic IDs
 
 ```bash
 python -m src.inference experiment=rkmeans_inference_flat \
     data_dir=data/amazon_data/beauty \
-    embedding_path=<output_path_from_step_2>/merged_predictions_tensor.pt \ 
-    embedding_dim=2048 \ 
-    num_hierarchies=3 \  
-    codebook_width=256 \ 
-    ckpt_path=<the_checkpoint_you_just_get_above> # this can be found in the log dir for training SIDs
+    embedding_path=<embedding_tensor.pt> \
+    embedding_dim=2048 \
+    num_hierarchies=3 \
+    codebook_width=256 \
+    ckpt_path=<rkmeans_checkpoint>
 ```
 
-
-### 4. Train Generative Recommendation Model with Semantic IDs
-
-Train the recommendation model using the learned semantic IDs:
+### 5. Train the baseline
 
 ```bash
 python src/train.py experiment=tiger_train_flat \
     data_dir=data/amazon_data/beauty \
-    semantic_id_path=<output_path_from_step_3>/pickle/merged_predictions_tensor.pt \
-    num_hierarchies=4  # Add 1 for num_hierarchies if you appended an extra digit in step 3 to de-duplicate SIDs
-```
-
-#### Linear Attention vs Self-Attention (encoder mixer)
-
-You can optionally replace the **middle two** encoder self-attention layers with **linear attention** (SA + LA + LA + SA) to compare efficiency or quality. Both configs use 4 encoder layers; only the mixer in layers 1–2 changes.
-
-| Config | Encoder layers 0–3 | Use case |
-|--------|--------------------|----------|
-| `tiger_train_flat` | SA, SA, SA, SA | Default baseline (all self-attention) |
-| `tiger_train_flat_linear_attn` | SA, **LA**, **LA**, SA | Linear attention in the middle |
-
-**Run baseline (all self-attention):**
-```bash
-python src/train.py experiment=tiger_train_flat \
-    data_dir=data/amazon_data/beauty \
-    semantic_id_path=<output_path_from_step_3>/pickle/merged_predictions_tensor.pt \
+    semantic_id_path=<semantic_ids.pt> \
     num_hierarchies=4
 ```
 
-**Run linear-attention experiment:**
+### 6. Train the GBLA variant
+
 ```bash
 python src/train.py experiment=tiger_train_flat_linear_attn \
     data_dir=data/amazon_data/beauty \
-    semantic_id_path=<output_path_from_step_3>/pickle/merged_predictions_tensor.pt \
+    semantic_id_path=<semantic_ids.pt> \
     num_hierarchies=4
 ```
 
-Linear attention requires extra dependencies: `causal-conv1d` and `flashbla-attention` (see `requirements.txt`). Use the same number of GPUs and other settings for both runs so the comparison is fair.
+### 7. Compare the two runs
 
-### 5. Generate Recommendations
+Compare the final validation or test metrics reported by the two training runs. The training pipeline automatically tests the best checkpoint after training.
 
-Run inference to generate recommendations:
+For a fair comparison, keep all of the following fixed between runs:
 
-```bash
-python -m src.inference experiment=tiger_inference_flat \
-    data_dir=data/amazon_data/beauty \ 
-    semantic_id_path=<output_path_from_step_3>/pickle/merged_predictions_tensor.pt \
-    ckpt_path=<the_checkpoint_you_just_get_above> \ # this can be found in the log dir for training GR models
-    num_hierarchies=4 \ # Please note that we add 1 for num_hierarchies because in the previous step we appended one additional digit to de-duplicate the semantic IDs we generate.
+- dataset split
+- semantic IDs
+- GPU setup
+- batch size
+- sequence length
+- random seed or set of seeds
+
+Compare:
+
+- `Recall@5`
+- `Recall@10`
+- `NDCG@5`
+- `NDCG@10`
+
+In this repo:
+
+- **Without GBLA** = `tiger_train_flat`
+- **With GBLA** = `tiger_train_flat_linear_attn`
+
+## Metrics From the Paper
+
+Public Amazon benchmark results from the paper. These are averages over 5 runs and should not be treated as exact single-run targets.
+
+| Dataset | Model | Recall@5 | Recall@10 | NDCG@5 | NDCG@10 |
+|--------|--------|--------:|---------:|------:|-------:|
+| Beauty | Tiger | **0.0439** | **0.0641** | **0.0289** | **0.0355** |
+| Beauty | Tiger+GBLA | 0.0410 | 0.0611 | 0.0273 | 0.0338 |
+| Toys | Tiger | **0.0402** | **0.0584** | **0.0274** | **0.0333** |
+| Toys | Tiger+GBLA | 0.0384 | 0.0579 | 0.0249 | 0.0311 |
+| Sports | Tiger | **0.0229** | **0.0345** | **0.0150** | **0.0188** |
+| Sports | Tiger+GBLA | 0.0218 | 0.0329 | 0.0144 | 0.0180 |
+
+## Citation
+
+If you use this fork, please cite the GBLA paper:
+
+```bibtex
+@inproceedings{matveev2026gbla,
+  title     = {Gated Bidirectional Linear Attention for Generative Retrieval},
+  author    = {Matveev, Artem and Tytskiy, Vladislav and Makeev, Sergei and Liamaev, Sergei},
+  booktitle = {Proceedings of the 49th International ACM SIGIR Conference on Research and Development in Information Retrieval},
+  year      = {2026},
+  doi       = {10.1145/3805712.3808495}
+}
 ```
 
-## Supported Models:
-
-### Semantic ID:
-
-1. Residual K-means proposed in One-Rec [2]
-2. Residual Vector Quantization
-3. Residual Quantization with Variational Autoencoder [3]
-
-### Generative Recommendation:
-
-1. TIGER [1]
-
-## 📚 Citation
-
-If you use GRID in your research, please cite:
+If you use the GRID framework or protocol, also cite the original GRID paper:
 
 ```bibtex
 @inproceedings{grid,
   title     = {Generative Recommendation with Semantic IDs: A Practitioner's Handbook},
   author    = {Ju, Clark Mingxuan and Collins, Liam and Neves, Leonardo and Kumar, Bhuvesh and Wang, Louis Yufeng and Zhao, Tong and Shah, Neil},
-  booktitle = {Proceedings of the 34th ACM International Conference on Information and Knowledge Management (CIKM)},
+  booktitle = {Proceedings of the 34th ACM International Conference on Information and Knowledge Management},
   year      = {2025}
 }
 ```
 
-## 🤝 Acknowledgments
+## Acknowledgments
 
-- Built with [PyTorch](https://pytorch.org/) and [PyTorch Lightning](https://lightning.ai/)
-- Configuration management by [Hydra](https://hydra.cc/)
-- Inspired by recent advances in generative AI and recommendation systems
-- Part of this repo is built on top of https://github.com/ashleve/lightning-hydra-template
-
-## 📞 Contact
-
-For questions and support:
-- Create an issue on GitHub
-- Contact the development team: Clark Mingxuan Ju (mju@snap.com), Liam Collins (lcollins2@snap.com), Bhuvesh Kumar (bhuvesh@snap.com) and Leonardo Neves (lneves@snap.com).
-
-## Bibliography 
-
-[1] Rajput, Shashank, et al. "Recommender systems with generative retrieval." Advances in Neural Information Processing Systems 36 (2023): 10299-10315.
-
-[2] Deng, Jiaxin, et al. "Onerec: Unifying retrieve and rank with generative recommender and iterative preference alignment." arXiv preprint arXiv:2502.18965 (2025).
-
-[3] Lee, Doyup, et al. "Autoregressive image generation using residual quantization." Proceedings of the IEEE/CVF conference on computer vision and pattern recognition. 2022.
-
-[4] Geng, Shijie, et al. "Recommendation as language processing (rlp): A unified pretrain, personalized prompt & predict paradigm (p5)." Proceedings of the 16th ACM conference on recommender systems. 2022.
+- This repository is based on the original GRID implementation from `snap-research/GRID`.
+- The public Amazon evaluation setup in this fork follows the GRID experimental protocol.
+- Part of the original repository is built on top of `ashleve/lightning-hydra-template`.
